@@ -1,3 +1,11 @@
+# Environment & Project Info exclusions
+.env
+.env.*
+PROJECT_INFO.*
+PROJECT_INFO*
+storage/
+AUDIT_REPORT.md
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

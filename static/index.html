@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Enterprise RAG | Agentic Document Auditor</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Marked for Markdown rendering -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+    <div class="app-layout">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">
+                    <i data-lucide="shield-alert"></i>
+                </div>
+                <div class="brand-text">
+                    <h1>DocAuditor<span>.ai</span></h1>
+                    <span class="badge-tag">Enterprise RAG</span>
+                </div>
+            </div>
+
+            <nav class="nav-menu">
+                <button class="nav-item active" data-tab="audit-tab" id="nav-audit">
+                    <i data-lucide="clipboard-check"></i>
+                    <span>Compliance Audit</span>
+                </button>
+                <button class="nav-item" data-tab="query-tab" id="nav-query">
+                    <i data-lucide="message-square-code"></i>
+                    <span>Clause Inspector</span>
+                </button>
+                <button class="nav-item" data-tab="documents-tab" id="nav-docs">
+                    <i data-lucide="files"></i>
+                    <span>Repository & PDFs</span>
+                </button>
+                <button class="nav-item" data-tab="report-tab" id="nav-report">
+                    <i data-lucide="file-text"></i>
+                    <span>Full Audit Report</span>
+                </button>
+            </nav>
+
+            <div class="system-card">
+                <div class="system-header">
+                    <span class="pulse-indicator"></span>
+                    <span class="system-title">Engine Status</span>
+                </div>
+                <div class="system-meta">
+                    <div class="meta-row">
+                        <span>LLM:</span>
+                        <strong>Gemini 2.5 Flash</strong>
+                    </div>
+                    <div class="meta-row">
+                        <span>Embeddings:</span>
+                        <strong>Gemini Embedding (3K)</strong>
+                    </div>
+                    <div class="meta-row">
+                        <span>Strategy:</span>
+                        <strong class="highlight">Auto-Merging (3-Tier)</strong>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- Top Navbar -->
+            <header class="top-header">
+                <div class="header-left">
+                    <h2 id="page-title">Executive Compliance Audit</h2>
+                    <p id="page-desc">Automated hierarchical document analysis and legal risk scoring</p>
+                </div>
+                <div class="header-actions">
+                    <button class="btn btn-outline" id="refresh-status-btn">
+                        <i data-lucide="refresh-cw"></i> Sync Index
+                    </button>
+                    <button class="btn btn-primary" id="run-full-audit-btn">
+                        <i data-lucide="play"></i> Run Full Audit
+                    </button>
+                </div>
+            </header>
+
+            <!-- TAB 1: Compliance Audit Dashboard -->
+            <section class="tab-content active" id="audit-tab">
+                <!-- Metrics Overview -->
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-icon icon-blue"><i data-lucide="file-stack"></i></div>
+                        <div class="stat-info">
+                            <span class="stat-label">Indexed Documents</span>
+                            <h3 id="stat-docs-count">Loading...</h3>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon icon-purple"><i data-lucide="git-fork"></i></div>
+                        <div class="stat-info">
+                            <span class="stat-label">Hierarchical Nodes</span>
+                            <h3 id="stat-nodes-count">508 Nodes (390 Leaf)</h3>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon icon-green"><i data-lucide="shield-check"></i></div>
+                        <div class="stat-info">
+                            <span class="stat-label">Audit Domains</span>
+                            <h3>4 Core Standards</h3>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-icon icon-amber"><i data-lucide="zap"></i></div>
+                        <div class="stat-info">
+                            <span class="stat-label">Auto-Merge Ratio</span>
+                            <h3>0.5 Parent Elevate</h3>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Audit Checks Cards Grid -->
+                <div class="audit-section-header">
+                    <h3>Compliance Verification Domains</h3>
+                    <span class="badge-sub">Hierarchical Parent-Child Evaluation</span>
+                </div>
+
+                <div class="audit-grid" id="audit-cards-container">
+                    <!-- Cards will be populated by JS -->
+                </div>
+            </section>
+
+            <!-- TAB 2: Clause Inspector & Interactive Q&A -->
+            <section class="tab-content" id="query-tab">
+                <div class="query-layout">
+                    <div class="query-chat-panel">
+                        <div class="chat-header">
+                            <div class="chat-header-info">
+                                <i data-lucide="bot"></i>
+                                <div>
+                                    <h4>Agentic Document Query Assistant</h4>
+                                    <p>Ask precise legal or compliance questions across all indexed contracts</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="chat-messages" id="chat-messages">
+                            <div class="message system-msg">
+                                <div class="msg-avatar"><i data-lucide="shield"></i></div>
+                                <div class="msg-body">
+                                    <p>Welcome to <strong>DocAuditor Agent</strong>. You can ask deep-dive questions such as:</p>
+                                    <div class="suggestion-chips">
+                                        <button class="chip" data-query="What are the indemnity caps and liability limits in the Master Service Agreement?">Indemnity & Liability Caps</button>
+                                        <button class="chip" data-query="Does OpenAI train its models on user inputs and API content according to the privacy policy?">AI Model Training Policy</button>
+                                        <button class="chip" data-query="What is the required notice period for termination for convenience?">Termination Notice Period</button>
+                                        <button class="chip" data-query="Which jurisdiction and governing law applies for dispute resolution?">Governing Law & Courts</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="chat-input-bar">
+                            <textarea id="query-input" placeholder="Type an audit query, clause inquiry, or compliance check..." rows="1"></textarea>
+                            <button id="send-query-btn" class="btn-send">
+                                <i data-lucide="send"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Right Inspector Drawer for Citations -->
+                    <div class="citation-panel">
+                        <div class="citation-header">
+                            <i data-lucide="layers"></i>
+                            <h4>Hierarchical Context & Sources</h4>
+                        </div>
+                        <div class="citation-content" id="citation-container">
+                            <div class="empty-state">
+                                <i data-lucide="search"></i>
+                                <p>Execute a query or audit to inspect retrieved leaf nodes and auto-merged parent contexts.</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 3: Document Repository & Uploader -->
+            <section class="tab-content" id="documents-tab">
+                <div class="docs-management-layout">
+                    <!-- Upload Dropzone -->
+                    <div class="upload-card">
+                        <div class="dropzone" id="pdf-dropzone">
+                            <i data-lucide="upload-cloud" class="upload-icon"></i>
+                            <h4>Upload Agreement or Policy PDF</h4>
+                            <p>Drag and drop PDF files here, or click to browse</p>
+                            <input type="file" id="file-upload-input" accept=".pdf" multiple style="display:none">
+                            <button class="btn btn-outline" id="browse-btn">
+                                <i data-lucide="folder-open"></i> Browse Files
+                            </button>
+                        </div>
+                        <div id="upload-status" class="upload-status"></div>
+                    </div>
+
+                    <!-- Repository List -->
+                    <div class="repo-card">
+                        <div class="repo-header">
+                            <div class="repo-title">
+                                <i data-lucide="folder-git-2"></i>
+                                <h4>Active Document Repository (<code>./data</code>)</h4>
+                            </div>
+                            <button class="btn btn-sm btn-outline" id="reindex-btn">
+                                <i data-lucide="refresh-cw"></i> Rebuild Index
+                            </button>
+                        </div>
+
+                        <div class="file-list" id="documents-list-container">
+                            <!-- Files list injected via JS -->
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 4: Full Audit Markdown Report -->
+            <section class="tab-content" id="report-tab">
+                <div class="report-wrapper">
+                    <div class="report-toolbar">
+                        <div class="report-toolbar-left">
+                            <i data-lucide="file-check-2"></i>
+                            <span>Audit Report Viewer</span>
+                        </div>
+                        <div class="report-toolbar-actions">
+                            <button class="btn btn-sm btn-outline" id="copy-report-btn">
+                                <i data-lucide="copy"></i> Copy Markdown
+                            </button>
+                            <button class="btn btn-sm btn-outline" id="print-report-btn">
+                                <i data-lucide="printer"></i> Print / Save PDF
+                            </button>
+                        </div>
+                    </div>
+                    <div class="report-body markdown-content" id="report-markdown-view">
+                        <div class="empty-state">
+                            <i data-lucide="file-question"></i>
+                            <p>No audit report generated yet. Click <strong>"Run Full Audit"</strong> to generate the comprehensive report.</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Modal for Detailed Audit Finding -->
+    <div class="modal-overlay" id="audit-modal">
+        <div class="modal-container">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <span class="modal-badge" id="modal-domain-badge">Domain</span>
+                    <h3 id="modal-domain-title">Audit Finding Details</h3>
+                </div>
+                <button class="modal-close" id="modal-close-btn">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="modal-finding-content markdown-content" id="modal-finding-text"></div>
+                <div class="modal-sources-section">
+                    <h4><i data-lucide="book-open"></i> Extracted Clauses & Citations</h4>
+                    <div id="modal-sources-list"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+    <script>
+        lucide.createIcons();
+    </script>
+</body>
+</html>
