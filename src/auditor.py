@@ -1,5 +1,36 @@
-from typing import List, Dict, Any
+import re
+from typing import List, Dict, Any, Optional
 from llama_index.core.query_engine import RetrieverQueryEngine
+
+RISK_LEVELS = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+
+
+def extract_sources(response: Any, preview_chars: int = 200) -> List[Dict[str, Any]]:
+    """Turns a query response's source nodes into JSON-friendly citations."""
+    sources = []
+    for node in getattr(response, "source_nodes", None) or []:
+        content = node.node.get_content()
+        sources.append({
+            "score": getattr(node, "score", None),
+            "file_name": node.node.metadata.get("file_name", "Unknown"),
+            "page_label": node.node.metadata.get("page_label", "N/A"),
+            "preview": content[:preview_chars] + ("..." if len(content) > preview_chars else ""),
+        })
+    return sources
+
+
+def extract_risk_level(finding: str) -> Optional[str]:
+    """Reads the risk level the model gave in its 'Risk Assessment' section.
+
+    Looks only at the text right after the heading, so words such as "highly"
+    elsewhere in the finding don't change the result.
+    """
+    match = re.search(r"risk\s+assessment", finding, re.IGNORECASE)
+    if not match:
+        return None
+    window = finding[match.end():match.end() + 300]
+    found = re.search(r"\b(" + "|".join(RISK_LEVELS) + r")\b", window, re.IGNORECASE)
+    return found.group(1).upper() if found else None
 
 AUDIT_CHECKLIST: List[Dict[str, str]] = [
     {
@@ -47,26 +78,18 @@ class DocumentAuditor:
             f"Audit Instruction: {audit_query}\n\n"
             f"Please structure your response with:\n"
             f"1. **Audit Finding Summary**\n"
-            f"2. **Risk Assessment** (LOW / MEDIUM / HIGH / CRITICAL) with justification\n"
+            f"2. **Risk Assessment**: begin with exactly one of LOW, MEDIUM, HIGH or CRITICAL, then the justification\n"
             f"3. **Key Clauses & Evidence** (Include direct quotes or references where available)\n"
             f"4. **Auditor Recommendations & Action Items**\n"
         )
         response = self.query_engine.query(prompt)
-        
-        sources = []
-        if hasattr(response, "source_nodes"):
-            for node in response.source_nodes:
-                sources.append({
-                    "score": getattr(node, "score", None),
-                    "file_name": node.node.metadata.get("file_name", "Unknown"),
-                    "page_label": node.node.metadata.get("page_label", "N/A"),
-                    "preview": node.node.get_content()[:200] + "..."
-                })
+        finding = str(response)
 
         return {
             "domain": domain,
-            "finding": str(response),
-            "sources": sources
+            "risk_level": extract_risk_level(finding),
+            "finding": finding,
+            "sources": extract_sources(response),
         }
 
     def run_full_audit(self) -> List[Dict[str, Any]]:

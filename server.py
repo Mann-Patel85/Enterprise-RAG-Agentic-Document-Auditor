@@ -1,11 +1,13 @@
 import sys
 import os
 import shutil
-from typing import List, Optional
+import threading
+from contextlib import asynccontextmanager
+from typing import List
 from pydantic import BaseModel
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 # Ensure UTF-8 output on Windows
@@ -13,173 +15,204 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-from src.config import init_settings
+from src.config import init_settings, LLM_MODEL, EMBED_MODEL
 from src.indexer import build_or_load_hierarchical_index
 from src.retriever import get_auto_merging_query_engine
-from src.auditor import DocumentAuditor, AUDIT_CHECKLIST
+from src.auditor import DocumentAuditor, AUDIT_CHECKLIST, extract_sources
+from src.report import save_markdown_report, REPORT_PATH
 
-app = FastAPI(title="Enterprise RAG Agentic Document Auditor", version="1.0.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+DATA_DIR = "./data"
+STORAGE_DIR = "./storage"
 
 # Global instances
 global_state = {
     "index": None,
     "storage_context": None,
     "query_engine": None,
-    "auditor": None
+    "auditor": None,
+    "audit_results": {},  # domain -> latest audit result
 }
+# Guards engine (re)initialisation; requests run in a thread pool
+engine_lock = threading.Lock()
+
+
+def _load_engine(force_reload: bool = False):
+    init_settings()
+    index, storage_context = build_or_load_hierarchical_index(
+        data_dir=DATA_DIR,
+        storage_dir=STORAGE_DIR,
+        force_reload=force_reload,
+    )
+    query_engine = get_auto_merging_query_engine(index, storage_context)
+    global_state.update(
+        index=index,
+        storage_context=storage_context,
+        query_engine=query_engine,
+        auditor=DocumentAuditor(query_engine),
+    )
+
 
 def get_engine():
-    if global_state["query_engine"] is None:
-        init_settings()
-        index, storage_context = build_or_load_hierarchical_index(
-            data_dir="./data",
-            storage_dir="./storage"
-        )
-        query_engine = get_auto_merging_query_engine(index, storage_context)
-        auditor = DocumentAuditor(query_engine)
-        
-        global_state["index"] = index
-        global_state["storage_context"] = storage_context
-        global_state["query_engine"] = query_engine
-        global_state["auditor"] = auditor
+    with engine_lock:
+        if global_state["query_engine"] is None:
+            _load_engine()
     return global_state["auditor"], global_state["query_engine"]
 
-class QueryRequest(BaseModel):
-    query: str
 
-class AuditDomainRequest(BaseModel):
-    domain: str
-    query: str
-
-@app.on_event("startup")
-async def startup_event():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     try:
         print("⚡ Initializing Enterprise Auditor Engine on startup...")
         get_engine()
         print("✅ Enterprise Auditor Engine ready.")
     except Exception as e:
         print(f"⚠️ Engine startup deferred or error: {e}")
+    yield
 
-@app.get("/")
-async def root():
-    return FileResponse("static/index.html")
 
-@app.get("/api/status")
-async def get_status():
-    doc_count = 0
-    if os.path.exists("./data"):
-        doc_count = len([f for f in os.listdir("./data") if f.lower().endswith(".pdf")])
+app = FastAPI(title="Enterprise RAG Agentic Document Auditor", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class QueryRequest(BaseModel):
+    query: str
+
+
+class AuditDomainRequest(BaseModel):
+    domain: str
+    query: str
+
+
+def _list_pdfs() -> List[str]:
+    if not os.path.isdir(DATA_DIR):
+        return []
+    return sorted(f for f in os.listdir(DATA_DIR) if f.lower().endswith(".pdf"))
+
+
+def _index_stats() -> dict:
+    """Counts pages and nodes from the loaded index (None if not loaded)."""
+    index, storage_context = global_state["index"], global_state["storage_context"]
+    if index is None or storage_context is None:
+        return {"pages_count": None, "nodes_count": None, "leaf_nodes_count": None}
+    docs = storage_context.docstore.docs.values()
+    pages = {(d.metadata.get("file_name"), d.metadata.get("page_label")) for d in docs}
     return {
-        "status": "online",
-        "llm_model": "gemini-2.5-flash",
-        "embedding_model": "gemini-embedding-001",
-        "retrieval_strategy": "AutoMergingRetriever (3-Tier Hierarchy)",
-        "documents_count": doc_count,
-        "indexed": os.path.exists("./storage")
+        "pages_count": len(pages),
+        "nodes_count": len(storage_context.docstore.docs),
+        "leaf_nodes_count": len(index.index_struct.nodes_dict),
     }
 
+
+def _save_report():
+    """Writes the report from the latest result for each domain, in checklist order."""
+    results = global_state["audit_results"]
+    ordered = [results[c["domain"]] for c in AUDIT_CHECKLIST if c["domain"] in results]
+    ordered += [r for d, r in results.items() if d not in {c["domain"] for c in AUDIT_CHECKLIST}]
+    if ordered:
+        save_markdown_report(ordered, REPORT_PATH)
+
+
+# Endpoints that call the LLM or touch disk are plain `def`, so FastAPI runs them in a
+# thread pool instead of blocking the event loop (and every other request) for the
+# length of a Gemini call.
+
+@app.get("/")
+def root():
+    return FileResponse("static/index.html")
+
+
+@app.get("/api/status")
+def get_status():
+    return {
+        "status": "online",
+        "llm_model": LLM_MODEL,
+        "embedding_model": EMBED_MODEL,
+        "retrieval_strategy": "AutoMergingRetriever (3-Tier Hierarchy)",
+        "documents_count": len(_list_pdfs()),
+        "indexed": os.path.exists(os.path.join(STORAGE_DIR, "docstore.json")),
+        "engine_ready": global_state["query_engine"] is not None,
+        **_index_stats(),
+    }
+
+
 @app.get("/api/documents")
-async def get_documents():
-    data_dir = "./data"
-    if not os.path.exists(data_dir):
-        return []
-    
-    docs = []
-    for fname in os.listdir(data_dir):
-        if fname.lower().endswith(".pdf"):
-            fpath = os.path.join(data_dir, fname)
-            stat = os.stat(fpath)
-            docs.append({
-                "name": fname,
-                "size": stat.st_size,
-                "path": fpath
-            })
-    return docs
+def get_documents():
+    return [
+        {"name": fname, "size": os.path.getsize(os.path.join(DATA_DIR, fname))}
+        for fname in _list_pdfs()
+    ]
+
 
 @app.get("/api/audit-checklist")
-async def get_checklist():
+def get_checklist():
     return AUDIT_CHECKLIST
 
+
 @app.post("/api/audit")
-async def run_domain_audit(req: AuditDomainRequest):
+def run_domain_audit(req: AuditDomainRequest):
     try:
         auditor, _ = get_engine()
         result = auditor.audit_clause(req.domain, req.query)
-        return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    global_state["audit_results"][req.domain] = result
+    _save_report()
+    return result
+
 
 @app.post("/api/query")
-async def execute_query(req: QueryRequest):
+def execute_query(req: QueryRequest):
+    if not req.query.strip():
+        raise HTTPException(status_code=400, detail="Query must not be empty.")
     try:
         _, query_engine = get_engine()
         response = query_engine.query(req.query)
-        
-        sources = []
-        if hasattr(response, "source_nodes"):
-            for node in response.source_nodes:
-                sources.append({
-                    "score": getattr(node, "score", None),
-                    "file_name": node.node.metadata.get("file_name", "Unknown"),
-                    "page_label": node.node.metadata.get("page_label", "N/A"),
-                    "preview": node.node.get_content()[:260] + "..."
-                })
-        
-        return {
-            "response": str(response),
-            "sources": sources
-        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    return {"response": str(response), "sources": extract_sources(response, preview_chars=260)}
+
 
 @app.post("/api/upload")
-async def upload_files(files: List[UploadFile] = File(...)):
-    os.makedirs("./data", exist_ok=True)
-    uploaded = []
+def upload_files(files: List[UploadFile] = File(...)):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    uploaded, rejected = [], []
     for file in files:
-        file_path = os.path.join("./data", file.filename)
-        with open(file_path, "wb") as buffer:
+        # Keep only the base name so a crafted filename can't write outside DATA_DIR
+        name = os.path.basename((file.filename or "").replace("\\", "/"))
+        if not name.lower().endswith(".pdf") or name.startswith("."):
+            rejected.append(file.filename)
+            continue
+        with open(os.path.join(DATA_DIR, name), "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        uploaded.append(file.filename)
-    return {"uploaded": uploaded}
+        uploaded.append(name)
+    return {"uploaded": uploaded, "rejected": rejected}
+
 
 @app.post("/api/reindex")
-async def reindex_documents():
+def reindex_documents():
     try:
-        init_settings()
-        index, storage_context = build_or_load_hierarchical_index(
-            data_dir="./data",
-            storage_dir="./storage",
-            force_reload=True
-        )
-        query_engine = get_auto_merging_query_engine(index, storage_context)
-        auditor = DocumentAuditor(query_engine)
-        
-        global_state["index"] = index
-        global_state["storage_context"] = storage_context
-        global_state["query_engine"] = query_engine
-        global_state["auditor"] = auditor
-        
-        return {"status": "success", "message": "Index rebuilt successfully"}
+        with engine_lock:
+            _load_engine(force_reload=True)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    # Findings came from the old index; start the next report fresh
+    global_state["audit_results"] = {}
+    return {"status": "success", "message": "Index rebuilt successfully", **_index_stats()}
+
 
 @app.get("/api/report")
-async def get_report():
-    report_path = "AUDIT_REPORT.md"
-    if os.path.exists(report_path):
-        with open(report_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return {"markdown": content}
+def get_report():
+    if os.path.exists(REPORT_PATH):
+        with open(REPORT_PATH, "r", encoding="utf-8") as f:
+            return {"markdown": f.read()}
     return {"markdown": None}
+
 
 # Mount static files directory
 os.makedirs("static", exist_ok=True)

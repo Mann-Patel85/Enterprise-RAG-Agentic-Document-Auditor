@@ -12,6 +12,8 @@
     <script src="https://unpkg.com/lucide@latest"></script>
     <!-- Marked for Markdown rendering -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <!-- DOMPurify to sanitise rendered Markdown -->
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 </head>
 <body>
     <div class="app-layout">
@@ -54,11 +56,11 @@
                 <div class="system-meta">
                     <div class="meta-row">
                         <span>LLM:</span>
-                        <strong>Gemini 2.5 Flash</strong>
+                        <strong id="meta-llm-model">Loading...</strong>
                     </div>
                     <div class="meta-row">
                         <span>Embeddings:</span>
-                        <strong>Gemini Embedding (3K)</strong>
+                        <strong id="meta-embed-model">Loading...</strong>
                     </div>
                     <div class="meta-row">
                         <span>Strategy:</span>
@@ -101,7 +103,7 @@
                         <div class="stat-icon icon-purple"><i data-lucide="git-fork"></i></div>
                         <div class="stat-info">
                             <span class="stat-label">Hierarchical Nodes</span>
-                            <h3 id="stat-nodes-count">508 Nodes (390 Leaf)</h3>
+                            <h3 id="stat-nodes-count">Loading...</h3>
                         </div>
                     </div>
                     <div class="stat-card">

@@ -4,7 +4,8 @@ const state = {
     auditResults: {},
     documents: [],
     isAuditing: false,
-    isQuerying: false
+    isQuerying: false,
+    reportMarkdown: null
 };
 
 // DOM Elements
@@ -17,6 +18,9 @@ const elements = {
     runFullAuditBtn: document.getElementById('run-full-audit-btn'),
     refreshStatusBtn: document.getElementById('refresh-status-btn'),
     statDocsCount: document.getElementById('stat-docs-count'),
+    statNodesCount: document.getElementById('stat-nodes-count'),
+    metaEmbedModel: document.getElementById('meta-embed-model'),
+    metaLlmModel: document.getElementById('meta-llm-model'),
     chatMessages: document.getElementById('chat-messages'),
     queryInput: document.getElementById('query-input'),
     sendQueryBtn: document.getElementById('send-query-btn'),
@@ -37,6 +41,23 @@ const elements = {
     modalFindingText: document.getElementById('modal-finding-text'),
     modalSourcesList: document.getElementById('modal-sources-list')
 };
+
+// Fetch JSON and throw a readable error on non-2xx responses (e.g. FastAPI's {detail})
+async function fetchJSON(url, options) {
+    const res = await fetch(url, options);
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* non-JSON body */ }
+    if (!res.ok) {
+        throw new Error((data && data.detail) || `Request failed (${res.status})`);
+    }
+    return data;
+}
+
+// Render model output as Markdown, sanitised: answers can quote text from uploaded PDFs
+function renderMarkdown(text) {
+    const html = marked.parse(text || '');
+    return window.DOMPurify ? DOMPurify.sanitize(html) : escapeHtml(text || '');
+}
 
 // Titles per tab
 const tabMeta = {
@@ -65,6 +86,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     setupFileUpload();
     setupModal();
     setupReportActions();
+    elements.refreshStatusBtn.addEventListener('click', loadInitialData);
     
     await loadInitialData();
 });
@@ -109,11 +131,14 @@ async function loadInitialData() {
 
 async function fetchStatus() {
     try {
-        const res = await fetch('/api/status');
-        const data = await res.json();
-        if (data.documents_count !== undefined) {
-            elements.statDocsCount.textContent = `${data.documents_count} PDFs (${data.pages_count || 36} Pages)`;
-        }
+        const data = await fetchJSON('/api/status');
+        const pages = data.pages_count != null ? ` (${data.pages_count} Pages)` : '';
+        elements.statDocsCount.textContent = `${data.documents_count} PDFs${pages}`;
+        elements.statNodesCount.textContent = data.nodes_count != null
+            ? `${data.nodes_count} Nodes (${data.leaf_nodes_count} Leaf)`
+            : (data.indexed ? 'Index not loaded' : 'Not indexed yet');
+        elements.metaEmbedModel.textContent = data.embedding_model;
+        elements.metaLlmModel.textContent = data.llm_model;
     } catch (e) {
         console.error('Status fetch failed:', e);
     }
@@ -121,8 +146,7 @@ async function fetchStatus() {
 
 async function fetchDocuments() {
     try {
-        const res = await fetch('/api/documents');
-        const docs = await res.json();
+        const docs = await fetchJSON('/api/documents');
         state.documents = docs;
         renderDocumentsList(docs);
     } catch (e) {
@@ -147,7 +171,7 @@ function renderDocumentsList(docs) {
             <div class="file-row-left">
                 <i data-lucide="file-text"></i>
                 <div>
-                    <span>${doc.name}</span>
+                    <span>${escapeHtml(doc.name)}</span>
                 </div>
             </div>
             <span class="file-size">${formatBytes(doc.size)}</span>
@@ -168,8 +192,7 @@ function formatBytes(bytes) {
 // Fetch Audit Checklist
 async function fetchAuditChecklist() {
     try {
-        const res = await fetch('/api/audit-checklist');
-        const checklist = await res.json();
+        const checklist = await fetchJSON('/api/audit-checklist');
         state.auditChecklist = checklist;
         renderAuditCards(checklist);
     } catch (e) {
@@ -180,25 +203,26 @@ async function fetchAuditChecklist() {
 function renderAuditCards(checklist) {
     elements.auditCardsContainer.innerHTML = checklist.map((item, idx) => {
         const result = state.auditResults[item.domain];
-        const riskClass = getRiskClass(result?.finding);
-        const riskLabel = getRiskLabel(result?.finding);
+        const riskClass = getRiskClass(result);
+        const riskLabel = getRiskLabel(result);
+        const domainAttr = escapeHtml(item.domain);
 
         return `
-            <div class="audit-card" data-domain="${item.domain}">
+            <div class="audit-card" data-domain="${domainAttr}">
                 <div class="audit-card-top">
-                    <h4 class="audit-domain-title">${item.domain}</h4>
+                    <h4 class="audit-domain-title">${domainAttr}</h4>
                     <span class="risk-badge ${riskClass}">${riskLabel}</span>
                 </div>
                 <div class="audit-preview">
-                    ${result ? marked.parse(result.finding.slice(0, 240) + '...') : '<p class="text-dim">Audit check pending. Click "Audit Domain" or "Run Full Audit".</p>'}
+                    ${result ? renderMarkdown(result.finding.slice(0, 240) + '...') : '<p class="text-dim">Audit check pending. Click "Audit Domain" or "Run Full Audit".</p>'}
                 </div>
                 <div class="audit-card-actions">
                     <span class="sources-count-badge">
                         <i data-lucide="bookmark"></i> ${result?.sources?.length || 0} Evidence Chunks
                     </span>
                     <div style="display: flex; gap: 8px;">
-                        ${result ? `<button class="btn btn-sm btn-outline view-details-btn" data-domain="${item.domain}">Inspect</button>` : ''}
-                        <button class="btn btn-sm btn-primary run-domain-btn" data-domain="${item.domain}" data-query="${item.query}">
+                        ${result ? `<button class="btn btn-sm btn-outline view-details-btn" data-domain="${domainAttr}">Inspect</button>` : ''}
+                        <button class="btn btn-sm btn-primary run-domain-btn" data-domain="${domainAttr}" data-query="${escapeHtml(item.query)}">
                             ${result ? 'Re-Audit' : 'Audit Domain'}
                         </button>
                     </div>
@@ -226,24 +250,15 @@ function renderAuditCards(checklist) {
     });
 }
 
-function getRiskClass(text) {
-    if (!text) return 'pending';
-    const upper = text.toUpperCase();
-    if (upper.includes('CRITICAL')) return 'critical';
-    if (upper.includes('HIGH')) return 'high';
-    if (upper.includes('MEDIUM')) return 'medium';
-    if (upper.includes('LOW')) return 'low';
-    return 'pending';
+// The backend reads the risk level from the "Risk Assessment" section (result.risk_level)
+function getRiskClass(result) {
+    if (!result) return 'pending';
+    return result.risk_level ? result.risk_level.toLowerCase() : 'pending';
 }
 
-function getRiskLabel(text) {
-    if (!text) return 'PENDING';
-    const upper = text.toUpperCase();
-    if (upper.includes('CRITICAL')) return 'CRITICAL RISK';
-    if (upper.includes('HIGH')) return 'HIGH RISK';
-    if (upper.includes('MEDIUM')) return 'MEDIUM RISK';
-    if (upper.includes('LOW')) return 'LOW RISK';
-    return 'EVALUATED';
+function getRiskLabel(result) {
+    if (!result) return 'PENDING';
+    return result.risk_level ? `${result.risk_level} RISK` : 'EVALUATED';
 }
 
 // Run Domain Audit
@@ -255,34 +270,44 @@ async function runDomainAudit(domain, query, btnElement) {
     }
 
     try {
-        const res = await fetch('/api/audit', {
+        const data = await fetchJSON('/api/audit', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ domain, query })
         });
-        const data = await res.json();
         state.auditResults[domain] = data;
         renderAuditCards(state.auditChecklist);
         updateCitations(data.sources);
+        return true;
     } catch (err) {
         alert(`Failed to audit ${domain}: ` + err.message);
-    } finally {
-        if (btnElement) btnElement.disabled = false;
+        // Re-render so the clicked button loses its "Auditing..." spinner
+        renderAuditCards(state.auditChecklist);
+        return false;
     }
 }
 
 // Full Audit Run
 elements.runFullAuditBtn.addEventListener('click', async () => {
+    if (state.isAuditing) return;
+    state.isAuditing = true;
     elements.runFullAuditBtn.disabled = true;
     elements.runFullAuditBtn.innerHTML = `<i data-lucide="loader-2" class="spin"></i> Running Full Audit...`;
     lucide.createIcons();
 
+    // Stop at the first failure instead of showing one alert per domain
+    let ok = true;
     for (const item of state.auditChecklist) {
-        await runDomainAudit(item.domain, item.query);
+        ok = await runDomainAudit(item.domain, item.query);
+        if (!ok) break;
     }
 
+    state.isAuditing = false;
     elements.runFullAuditBtn.disabled = false;
-    elements.runFullAuditBtn.innerHTML = `<i data-lucide="check"></i> Audit Complete`;
+    elements.runFullAuditBtn.innerHTML = ok
+        ? `<i data-lucide="check"></i> Audit Complete`
+        : `<i data-lucide="x"></i> Audit Stopped`;
+    lucide.createIcons();
     setTimeout(() => {
         elements.runFullAuditBtn.innerHTML = `<i data-lucide="play"></i> Run Full Audit`;
         lucide.createIcons();
@@ -319,12 +344,11 @@ async function executeUserQuery() {
     const loadingMsgId = appendMessage('system', 'Analyzing hierarchical nodes with AutoMergingRetriever...');
 
     try {
-        const res = await fetch('/api/query', {
+        const data = await fetchJSON('/api/query', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query })
         });
-        const data = await res.json();
         
         updateMessage(loadingMsgId, data.response);
         updateCitations(data.sources);
@@ -335,8 +359,12 @@ async function executeUserQuery() {
     }
 }
 
+let messageCounter = 0;
+
 function appendMessage(role, text) {
-    const msgId = 'msg-' + Date.now();
+    // A counter, not Date.now(): the user message and the loading reply are created in
+    // the same millisecond, and a shared id made the answer overwrite the question.
+    const msgId = 'msg-' + (++messageCounter);
     const isUser = role === 'user';
     
     const div = document.createElement('div');
@@ -347,7 +375,7 @@ function appendMessage(role, text) {
             <i data-lucide="${isUser ? 'user' : 'shield-check'}"></i>
         </div>
         <div class="msg-body markdown-content">
-            ${isUser ? `<p>${escapeHtml(text)}</p>` : marked.parse(text)}
+            ${isUser ? `<p>${escapeHtml(text)}</p>` : renderMarkdown(text)}
         </div>
     `;
 
@@ -361,7 +389,7 @@ function updateMessage(msgId, text) {
     const msg = document.getElementById(msgId);
     if (msg) {
         const body = msg.querySelector('.msg-body');
-        body.innerHTML = marked.parse(text);
+        body.innerHTML = renderMarkdown(text);
         elements.chatMessages.scrollTop = elements.chatMessages.scrollHeight;
     }
 }
@@ -382,7 +410,7 @@ function updateCitations(sources) {
         <div class="source-item">
             <div class="source-meta">
                 <span>📄 ${escapeHtml(s.file_name)}</span>
-                <span>Page ${s.page_label || 'N/A'}</span>
+                <span>Page ${escapeHtml(String(s.page_label || 'N/A'))}</span>
             </div>
             <div class="source-preview">${escapeHtml(s.preview)}</div>
         </div>
@@ -409,15 +437,15 @@ function openAuditModal(domain) {
     if (!result) return;
 
     elements.modalDomainTitle.textContent = domain;
-    elements.modalDomainBadge.textContent = getRiskLabel(result.finding);
-    elements.modalFindingText.innerHTML = marked.parse(result.finding);
+    elements.modalDomainBadge.textContent = getRiskLabel(result);
+    elements.modalFindingText.innerHTML = renderMarkdown(result.finding);
 
     if (result.sources && result.sources.length > 0) {
         elements.modalSourcesList.innerHTML = result.sources.map(s => `
             <div class="source-item" style="margin-bottom: 8px;">
                 <div class="source-meta">
                     <span>📄 ${escapeHtml(s.file_name)}</span>
-                    <span>Page ${s.page_label || 'N/A'}</span>
+                    <span>Page ${escapeHtml(String(s.page_label || 'N/A'))}</span>
                 </div>
                 <div class="source-preview">${escapeHtml(s.preview)}</div>
             </div>
@@ -459,8 +487,10 @@ function setupFileUpload() {
         lucide.createIcons();
 
         try {
-            const res = await fetch('/api/reindex', { method: 'POST' });
-            const data = await res.json();
+            await fetchJSON('/api/reindex', { method: 'POST' });
+            // Old findings came from the previous index
+            state.auditResults = {};
+            renderAuditCards(state.auditChecklist);
             alert('Index rebuild complete!');
             await fetchStatus();
         } catch (e) {
@@ -485,25 +515,30 @@ async function handleFiles(files) {
     lucide.createIcons();
 
     try {
-        const res = await fetch('/api/upload', {
+        const data = await fetchJSON('/api/upload', {
             method: 'POST',
             body: formData
         });
-        const data = await res.json();
-        elements.uploadStatus.innerHTML = `<span style="color: var(--accent-emerald);">✅ Successfully uploaded ${data.uploaded.length} file(s)!</span>`;
+        const skipped = data.rejected.length
+            ? ` Skipped ${data.rejected.length} non-PDF file(s).` : '';
+        elements.uploadStatus.innerHTML = `<span style="color: var(--accent-emerald);">✅ Uploaded ${data.uploaded.length} file(s).${skipped} Click "Rebuild Index" to make them searchable.</span>`;
         await fetchDocuments();
         await fetchStatus();
     } catch (e) {
-        elements.uploadStatus.innerHTML = `<span style="color: var(--accent-rose);">❌ Upload error: ${e.message}</span>`;
+        elements.uploadStatus.innerHTML = `<span style="color: var(--accent-rose);">❌ Upload error: ${escapeHtml(e.message)}</span>`;
     }
 }
 
 // Report Actions
 function setupReportActions() {
     elements.copyReportBtn.addEventListener('click', () => {
-        const text = elements.reportMarkdownView.innerText;
-        navigator.clipboard.writeText(text);
-        alert('Report copied to clipboard!');
+        if (!state.reportMarkdown) {
+            alert('No report to copy yet.');
+            return;
+        }
+        navigator.clipboard.writeText(state.reportMarkdown)
+            .then(() => alert('Report copied to clipboard!'))
+            .catch(err => alert('Copy failed: ' + err.message));
     });
 
     elements.printReportBtn.addEventListener('click', () => {
@@ -513,10 +548,10 @@ function setupReportActions() {
 
 async function loadReport() {
     try {
-        const res = await fetch('/api/report');
-        const data = await res.json();
+        const data = await fetchJSON('/api/report');
         if (data.markdown) {
-            elements.reportMarkdownView.innerHTML = marked.parse(data.markdown);
+            state.reportMarkdown = data.markdown;
+            elements.reportMarkdownView.innerHTML = renderMarkdown(data.markdown);
         }
     } catch (e) {
         console.error('Failed to load report:', e);

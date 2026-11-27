@@ -26,7 +26,10 @@ def build_or_load_hierarchical_index(
         index: VectorStoreIndex containing leaf nodes
         storage_context: StorageContext containing all hierarchy nodes in docstore
     """
-    if os.path.exists(storage_dir) and not force_reload:
+    # Check for the persisted docstore, not just the folder: the embedding model's
+    # cache also lives under storage_dir, so the folder can exist without an index.
+    index_exists = os.path.exists(os.path.join(storage_dir, "docstore.json"))
+    if index_exists and not force_reload:
         print(f"🔄 Loading existing hierarchical index and docstore from '{storage_dir}'...")
         storage_context = StorageContext.from_defaults(persist_dir=storage_dir)
         index = load_index_from_storage(storage_context)
@@ -34,9 +37,13 @@ def build_or_load_hierarchical_index(
         return index, storage_context
 
     print(f"📂 Ingesting PDF documents from '{data_dir}'...")
+    if not os.path.isdir(data_dir) or not any(
+        f.lower().endswith(".pdf") for f in os.listdir(data_dir)
+    ):
+        raise FileNotFoundError(f"No PDF files found in '{data_dir}'. Add at least one PDF to index.")
     pdf_parser = PDFReader()
     extractor = {".pdf": pdf_parser}
-    reader = SimpleDirectoryReader(data_dir, file_extractor=extractor)
+    reader = SimpleDirectoryReader(data_dir, file_extractor=extractor, required_exts=[".pdf"])
     documents = reader.load_data()
     print(f"📄 Loaded {len(documents)} document pages.")
 
@@ -52,7 +59,7 @@ def build_or_load_hierarchical_index(
 
     storage_context = StorageContext.from_defaults(docstore=docstore)
     
-    print("⚡ Building VectorStoreIndex for leaf nodes (with rate-limit throttling)...")
+    print("⚡ Building VectorStoreIndex for leaf nodes (local embeddings)...")
     index = VectorStoreIndex(leaf_nodes, storage_context=storage_context, show_progress=True)
 
     # Persist storage context (docstore, vector store, index_store)
